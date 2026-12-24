@@ -1,0 +1,158 @@
+// atto-dungeon: pure deterministic dungeon core (no I/O, no actors yet).
+// The Scene/Level actor owns a Dungeon and serializes Player intents through
+// apply(). This file is the reference fixture: if it is wrong, no actor
+// layer built on it can be right. See docs/ARCHITECTURE.md.
+fnc is_wall(int x,int y): bool {
+  return (x == 1 && y == 1) || (x == 2 && y == 3);
+}
+fnc loot_index(int x,int y): int {
+  if x == 0 && y == 0; do return 0; fi
+  if x == 4 && y == 4; do return 1; fi
+  return -1;
+}
+fnc in_bounds(int x,int y): bool {
+  return x >= 0 && x < 5 && y >= 0 && y < 5;
+}
+define class Dungeon as
+  let mut Array<int> px = [0,2];
+  let mut Array<int> py = [4,0];
+  let mut Array<int> lootCount = [0,0];
+  let mut Array<int> lastSeq = [0,0];
+  let int lootMask = 3;
+  let int enemyHp = 2;
+  let int tick = 0;
+  let mut Array<int> logPlayer = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+  let mut Array<int> logKind = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+  let mut Array<int> logSeq = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+  let int logLen = 0;
+  pub fnc won(): bool {
+    return self.lootMask == 0 && ((self.px.get(0) == 4 && self.py.get(0) == 0) || (self.px.get(1) == 4 && self.py.get(1) == 0));
+  }
+  pub fnc lost(): bool {
+    return self.tick > 20;
+  }
+  pub fnc encode(): int {
+    let int e = self.px.get(0) * 5 + self.py.get(0);
+    e = e * 5 + self.px.get(1);
+    e = e * 5 + self.py.get(1);
+    e = e * 4 + self.lootMask;
+    e = e * 3 + self.enemyHp;
+    e = e * 21 + self.tick;
+    e = e * 3 + self.lootCount.get(0);
+    e = e * 3 + self.lootCount.get(1);
+    e = e * 65 + self.logLen;
+    return e;
+  }
+  pub fnc apply(mut self Dungeon)(int player,int seq,int kind): bool {
+    if player < 0 || player > 1; do return false; fi
+    if seq != self.lastSeq.get(player) + 1; do return false; fi
+    if self.won() || self.lost(); do return false; fi
+    let int x = self.px.get(player);
+    let int y = self.py.get(player);
+    let int nx = x;
+    let int ny = y;
+    if kind == 1; do
+      ny = y - 1;
+    else if kind == 2; do
+      ny = y + 1;
+    else if kind == 3; do
+      nx = x + 1;
+    else if kind == 4; do
+      nx = x - 1;
+    else if kind == 5; do
+      if self.enemyHp <= 0; do return false; fi
+      let int d = 0;
+      if x > 2; do d = x - 2; else d = 2 - x; fi
+      if y > 2; do d = d + (y - 2); else d = d + (2 - y); fi
+      if d != 1; do return false; fi
+      self.enemyHp = self.enemyHp - 1;
+    else if kind == 6; do
+      let int li = loot_index(x,y);
+      if li < 0; do return false; fi
+      if li == 0; do
+        if self.lootMask % 2 == 0; do return false; fi
+        self.lootMask = self.lootMask - 1;
+      else
+        if (self.lootMask / 2) % 2 == 0; do return false; fi
+        self.lootMask = self.lootMask - 2;
+      fi
+      self.lootCount.set(player,self.lootCount.get(player) + 1);
+    else if kind == 7; do
+      return self.commit(player,seq,kind);
+    else
+      return false;
+    fi
+    if kind >= 1 && kind <= 4; do
+      if !in_bounds(nx,ny); do return false; fi
+      if is_wall(nx,ny); do return false; fi
+      if self.enemyHp > 0 && nx == 2 && ny == 2; do return false; fi
+      let int other = 1 - player;
+      if self.px.get(other) == nx && self.py.get(other) == ny; do return false; fi
+      self.px.set(player,nx);
+      self.py.set(player,ny);
+    fi
+    return self.commit(player,seq,kind);
+  }
+  pub fnc commit(mut self Dungeon)(int player,int seq,int kind): bool {
+    if self.logLen >= 64; do return false; fi
+    self.logPlayer.set(self.logLen,player);
+    self.logKind.set(self.logLen,kind);
+    self.logSeq.set(self.logLen,seq);
+    self.lastSeq.set(player,seq);
+    self.tick = self.tick + 1;
+    return true;
+  }
+  pub fnc replay_all(): int {
+    let mut Dungeon d = new Dungeon();
+    let int i = 0;
+    while i < self.logLen; do
+      if !d.apply(self.logPlayer.get(i),self.logSeq.get(i),self.logKind.get(i)); do return -1; fi
+      i = i + 1;
+    done
+    return d.encode();
+  }
+end
+fnc check(bool ok,String scenario): void {
+  if !ok; do rt fail(scenario); fi
+}
+fnc exercise(): void {
+  let mut Dungeon d = new Dungeon();
+  check(d.encode() == 0 || d.encode() > 0, "initial encode");
+  check(!d.apply(0,1,6), "pickup off loot rejected");
+  check(!d.apply(0,1,5), "attack non-adjacent rejected");
+  check(!d.apply(0,2,1), "out-of-order seq rejected");
+  check(d.apply(1,1,2), "p1 south");
+  check(d.apply(1,2,5), "p1 attack 1");
+  check(d.apply(1,3,5), "p1 attack 2");
+  check(!d.apply(1,3,5), "duplicate seq rejected");
+  check(d.apply(1,4,3), "p1 east");
+  check(d.apply(1,5,3), "p1 east");
+  check(d.apply(1,6,2), "p1 south");
+  check(d.apply(1,7,2), "p1 south");
+  check(d.apply(1,8,2), "p1 south to loot");
+  check(d.apply(1,9,6), "p1 pickup");
+  check(!d.apply(1,10,6), "double pickup rejected");
+  check(d.apply(0,1,1), "p0 north");
+  check(d.apply(0,2,1), "p0 north");
+  check(d.apply(0,3,1), "p0 north");
+  check(d.apply(0,4,1), "p0 north to loot");
+  check(d.apply(0,5,6), "p0 pickup");
+  check(d.apply(0,6,3), "p0 east");
+  check(d.apply(0,7,3), "p0 east");
+  check(d.apply(0,8,3), "p0 east");
+  check(d.apply(0,9,3), "p0 east to exit");
+  check(d.won(), "level won");
+  check(!d.apply(0,10,7), "no intents after win");
+  check(d.replay_all() == d.encode(), "replay equals live state");
+  let mut Dungeon w = new Dungeon();
+  check(w.apply(0,1,3), "wall test east");
+  check(w.apply(0,2,1), "wall test north");
+  check(w.apply(0,3,1), "wall test north");
+  check(!w.apply(0,4,1), "move into wall rejected");
+  check(w.apply(0,4,7), "wait after rejection uses same seq");
+  check(w.replay_all() == w.encode(), "wall fixture replay");
+}
+pub fnc main(): void {
+  exercise();
+  stdio.stdout.println("PASS atto-dungeon");
+}
